@@ -1,0 +1,479 @@
+name: Build Snow APK
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/snow app/src/main/res/xml app/src/main/res/drawable-nodpi
+          IMG=$(ls *.jpg *.jpeg 2>/dev/null | head -1)
+          if [ -z "$IMG" ]; then echo "Загрузи картинку .jpg в корень репозитория"; exit 1; fi
+          cp "$IMG" app/src/main/res/drawable-nodpi/bg.jpg
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "SnowOverlay"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=false
+          kotlin.code.style=official
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.snow"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.snow"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:label="Снег"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".SnowService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="snow_overlay" />
+                  </service>
+
+                  <service
+                      android:name=".SnowWallpaper"
+                      android:exported="true"
+                      android:label="Снег"
+                      android:permission="android.permission.BIND_WALLPAPER">
+                      <intent-filter>
+                          <action android:name="android.service.wallpaper.WallpaperService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.service.wallpaper"
+                          android:resource="@xml/wallpaper" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/wallpaper.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <wallpaper xmlns:android="http://schemas.android.com/apk/res/android" />
+          EOF
+          cat > app/src/main/java/com/example/snow/MainActivity.kt <<'EOF'
+          package com.example.snow
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.WallpaperManager
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+
+              private lateinit var btn: Button
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val title = TextView(this).apply {
+                      text = "❄️ Снег на экране"
+                      textSize = 26f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 0, 0, 48)
+                  }
+                  btn = Button(this).apply { textSize = 20f }
+                  btn.setOnClickListener { toggle() }
+                  val wpBtn = Button(this).apply {
+                      text = "Снег на обои и экран блокировки"
+                      textSize = 16f
+                      setOnClickListener {
+                          startActivity(
+                              Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).putExtra(
+                                  WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                                  ComponentName(this@MainActivity, SnowWallpaper::class.java)
+                              )
+                          )
+                      }
+                  }
+
+                  setContentView(LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(48, 48, 48, 48)
+                      addView(title)
+                      addView(btn)
+                      addView(wpBtn)
+                  })
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refresh()
+              }
+
+              private fun refresh() {
+                  btn.text = if (SnowService.running) "Выключить снег" else "Включить снег"
+              }
+
+              private fun toggle() {
+                  if (SnowService.running) {
+                      stopService(Intent(this, SnowService::class.java))
+                      SnowService.running = false
+                  } else if (!Settings.canDrawOverlays(this)) {
+                      startActivity(
+                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                      )
+                  } else {
+                      if (Build.VERSION.SDK_INT >= 33 &&
+                          checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                      ) {
+                          requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                      }
+                      startForegroundService(Intent(this, SnowService::class.java))
+                      SnowService.running = true
+                  }
+                  refresh()
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/snow/SnowService.kt <<'EOF'
+          package com.example.snow
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.PixelFormat
+          import android.os.Build
+          import android.os.IBinder
+          import android.view.WindowManager
+
+          class SnowService : Service() {
+
+              companion object {
+                  @Volatile var running = false
+                  const val ACTION_STOP = "com.example.snow.STOP"
+              }
+
+              private var view: SnowView? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel("snow", "Снег", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  val stop = PendingIntent.getService(
+                      this, 0,
+                      Intent(this, SnowService::class.java).setAction(ACTION_STOP),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val n = Notification.Builder(this, "snow")
+                      .setContentTitle("Идёт снег ❄️")
+                      .setContentText("Нажми, чтобы выключить")
+                      .setSmallIcon(android.R.drawable.ic_menu_close_clear_cancel)
+                      .setContentIntent(stop)
+                      .setOngoing(true)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == ACTION_STOP) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  if (view == null) {
+                      val v = SnowView(this)
+                      val lp = WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                              WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                              WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                              WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                          PixelFormat.TRANSLUCENT
+                      )
+                      getSystemService(Context.WINDOW_SERVICE).let { (it as WindowManager).addView(v, lp) }
+                      view = v
+                  }
+                  running = true
+                  return START_NOT_STICKY
+              }
+
+              override fun onDestroy() {
+                  view?.let { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(it) }
+                  view = null
+                  running = false
+                  super.onDestroy()
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+          }
+          EOF
+          cat > app/src/main/java/com/example/snow/SnowView.kt <<'EOF'
+          package com.example.snow
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.view.View
+          import java.util.Random
+          import kotlin.math.sin
+
+          class SnowView(ctx: Context) : View(ctx) {
+
+              private class Flake(var x: Float, var y: Float, val r: Float, val v: Float, var ph: Float, val z: Float)
+
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+              private val rnd = Random()
+              private val flakes = ArrayList<Flake>()
+              private var last = 0L
+
+              private fun make(w: Int, h: Int, top: Boolean): Flake {
+                  val z = rnd.nextFloat()
+                  return Flake(
+                      rnd.nextFloat() * w,
+                      if (top) -10f else rnd.nextFloat() * h,
+                      2f + z * 7f,
+                      50f + z * 180f,
+                      rnd.nextFloat() * 6.28f,
+                      z
+                  )
+              }
+
+              override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+                  flakes.clear()
+                  repeat(110) { flakes.add(make(w, h, false)) }
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  val now = System.nanoTime()
+                  val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceAtMost(0.05f)
+                  last = now
+                  for (i in flakes.indices) {
+                      val f = flakes[i]
+                      f.ph += dt
+                      f.y += f.v * dt
+                      f.x += sin(f.ph * 1.3f) * 40f * dt
+                      if (f.y > height + 10) {
+                          flakes[i] = make(width, height, true)
+                          continue
+                      }
+                      paint.alpha = (90 + f.z * 165).toInt()
+                      canvas.drawCircle(f.x, f.y, f.r, paint)
+                  }
+                  postInvalidateOnAnimation()
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/snow/SnowWallpaper.kt <<'EOF'
+          package com.example.snow
+
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.LinearGradient
+          import android.graphics.Matrix
+          import android.graphics.Paint
+          import android.graphics.Shader
+          import android.os.Handler
+          import android.os.Looper
+          import android.service.wallpaper.WallpaperService
+          import android.view.SurfaceHolder
+          import java.util.Random
+          import kotlin.math.sin
+
+          class SnowWallpaper : WallpaperService() {
+
+              override fun onCreateEngine(): Engine = SnowEngine()
+
+              inner class SnowEngine : Engine() {
+
+                  private inner class Flake(var x: Float, var y: Float, val r: Float, val v: Float, var ph: Float, val z: Float)
+
+                  private val handler = Handler(Looper.getMainLooper())
+                  private val rnd = Random()
+                  private val flakes = ArrayList<Flake>()
+                  private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+                  private val bg = Paint()
+                  private var w = 0
+                  private var h = 0
+                  private var last = 0L
+                  private var visible = false
+                  private var bgBmp: Bitmap? = null
+
+                  private val tick = object : Runnable {
+                      override fun run() {
+                          drawFrame()
+                          if (visible) handler.postDelayed(this, 20)
+                      }
+                  }
+
+                  private fun make(top: Boolean): Flake {
+                      val z = rnd.nextFloat()
+                      return Flake(
+                          rnd.nextFloat() * w,
+                          if (top) -10f else rnd.nextFloat() * h,
+                          2f + z * 7f,
+                          50f + z * 180f,
+                          rnd.nextFloat() * 6.28f,
+                          z
+                      )
+                  }
+
+                  override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                      super.onSurfaceChanged(holder, format, width, height)
+                      w = width
+                      h = height
+                      bg.shader = LinearGradient(
+                          0f, 0f, 0f, h.toFloat(),
+                          intArrayOf(Color.parseColor("#050a1c"), Color.parseColor("#12254d"), Color.parseColor("#1d3a6b")),
+                          floatArrayOf(0f, 0.7f, 1f),
+                          Shader.TileMode.CLAMP
+                      )
+                      bgBmp?.recycle()
+                      bgBmp = null
+                      try {
+                          val src = BitmapFactory.decodeResource(resources, R.drawable.bg)
+                          if (src != null) {
+                              val scale = maxOf(w.toFloat() / src.width, h.toFloat() / src.height)
+                              val m = Matrix()
+                              m.postScale(scale, scale)
+                              m.postTranslate((w - src.width * scale) / 2f, (h - src.height * scale) / 2f)
+                              val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                              Canvas(out).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+                              src.recycle()
+                              bgBmp = out
+                          }
+                      } catch (e: Exception) {
+                      }
+                      flakes.clear()
+                      repeat(120) { flakes.add(make(false)) }
+                  }
+
+                  override fun onVisibilityChanged(v: Boolean) {
+                      visible = v
+                      handler.removeCallbacks(tick)
+                      if (v) {
+                          last = 0L
+                          handler.post(tick)
+                      }
+                  }
+
+                  override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+                      visible = false
+                      handler.removeCallbacks(tick)
+                      super.onSurfaceDestroyed(holder)
+                  }
+
+                  private fun drawFrame() {
+                      val holder = surfaceHolder
+                      val c = try { holder.lockCanvas() } catch (e: Exception) { null } ?: return
+                      try {
+                          val now = System.nanoTime()
+                          val dt = if (last == 0L) 0.02f else ((now - last) / 1e9f).coerceAtMost(0.05f)
+                          last = now
+                          val bmp = bgBmp
+                          if (bmp != null) c.drawBitmap(bmp, 0f, 0f, null)
+                          else c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bg)
+                          for (i in flakes.indices) {
+                              val f = flakes[i]
+                              f.ph += dt
+                              f.y += f.v * dt
+                              f.x += sin(f.ph * 1.3f) * 40f * dt
+                              if (f.y > h + 10) {
+                                  flakes[i] = make(true)
+                                  continue
+                              }
+                              paint.alpha = (90 + f.z * 165).toInt()
+                              c.drawCircle(f.x, f.y, f.r, paint)
+                          }
+                      } finally {
+                          holder.unlockCanvasAndPost(c)
+                      }
+                  }
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snow-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
