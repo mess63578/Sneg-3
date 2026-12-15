@@ -68,6 +68,8 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -121,20 +123,72 @@ jobs:
           import android.app.Activity
           import android.app.WallpaperManager
           import android.content.ComponentName
+          import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
+          import android.location.Location
+          import android.location.LocationListener
+          import android.location.LocationManager
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
+          import android.os.Looper
           import android.provider.Settings
           import android.view.Gravity
           import android.widget.Button
+          import android.widget.CheckBox
+          import android.widget.EditText
           import android.widget.LinearLayout
+          import android.widget.ScrollView
           import android.widget.TextView
 
           class MainActivity : Activity() {
 
               private lateinit var btn: Button
+              private lateinit var status: TextView
+              private val prefs by lazy { Weather.prefs(this) }
+
+              private fun hasLoc() =
+                  checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+              private fun saveGeo(loc: Location) {
+                  prefs.edit()
+                      .putBoolean("mode_geo", true)
+                      .putString("glat", loc.latitude.toString())
+                      .putString("glon", loc.longitude.toString())
+                      .apply()
+                  status.text = "Проверяю погоду…"
+                  Weather.refresh(this, true) { runOnUiThread { status.text = Weather.info } }
+              }
+
+              private fun locate() {
+                  status.text = "Определяю местоположение…"
+                  val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                  var best: Location? = null
+                  for (pr in lm.getProviders(true)) {
+                      try {
+                          val l = lm.getLastKnownLocation(pr)
+                          if (l != null && (best == null || l.time > best.time)) best = l
+                      } catch (e: SecurityException) {
+                      }
+                  }
+                  if (best != null) {
+                      saveGeo(best)
+                      return
+                  }
+                  try {
+                      lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, object : LocationListener {
+                          override fun onLocationChanged(l: Location) {
+                              saveGeo(l)
+                          }
+                          override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
+                          override fun onProviderEnabled(p: String) {}
+                          override fun onProviderDisabled(p: String) {}
+                      }, Looper.getMainLooper())
+                  } catch (e: Exception) {
+                      status.text = "Включи геолокацию в настройках телефона"
+                  }
+              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -143,10 +197,11 @@ jobs:
                       text = "❄️ Снег на экране"
                       textSize = 26f
                       gravity = Gravity.CENTER
-                      setPadding(0, 0, 0, 48)
+                      setPadding(0, 0, 0, 40)
                   }
                   btn = Button(this).apply { textSize = 20f }
                   btn.setOnClickListener { toggle() }
+
                   val wpBtn = Button(this).apply {
                       text = "Снег на обои и экран блокировки"
                       textSize = 16f
@@ -160,19 +215,75 @@ jobs:
                       }
                   }
 
-                  setContentView(LinearLayout(this).apply {
+                  val auto = CheckBox(this).apply {
+                      text = "Снег только когда там, где я, идёт снег"
+                      isChecked = prefs.getBoolean("auto", false)
+                      setOnCheckedChangeListener { _, v -> prefs.edit().putBoolean("auto", v).apply() }
+                  }
+                  status = TextView(this).apply {
+                      gravity = Gravity.CENTER
+                      textSize = 15f
+                      setPadding(0, 16, 0, 0)
+                  }
+                  val geoBtn = Button(this).apply {
+                      text = "📍 Определить по геопозиции"
+                      textSize = 16f
+                      setOnClickListener {
+                          if (hasLoc()) locate()
+                          else requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), 2)
+                      }
+                  }
+                  val city = EditText(this).apply {
+                      hint = "Или впиши город"
+                      setSingleLine()
+                      setText(prefs.getString("city", ""))
+                  }
+                  val save = Button(this).apply {
+                      text = "Использовать город"
+                      textSize = 16f
+                      setOnClickListener {
+                          prefs.edit()
+                              .putString("city", city.text.toString().trim())
+                              .putBoolean("mode_geo", false)
+                              .apply()
+                          status.text = "Проверяю…"
+                          Weather.refresh(this@MainActivity, true) {
+                              runOnUiThread { status.text = Weather.info }
+                          }
+                      }
+                  }
+
+                  val col = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER
                       setPadding(48, 48, 48, 48)
                       addView(title)
                       addView(btn)
                       addView(wpBtn)
+                      addView(auto)
+                      addView(geoBtn)
+                      addView(city)
+                      addView(save)
+                      addView(status)
+                  }
+                  setContentView(ScrollView(this).apply {
+                      isFillViewport = true
+                      addView(col)
                   })
+              }
+
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == 2) {
+                      if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) locate()
+                      else status.text = "Нет разрешения на геопозицию"
+                  }
               }
 
               override fun onResume() {
                   super.onResume()
                   refresh()
+                  if (prefs.getBoolean("mode_geo", false) && hasLoc()) locate()
               }
 
               private fun refresh() {
@@ -213,7 +324,10 @@ jobs:
           import android.content.pm.ServiceInfo
           import android.graphics.PixelFormat
           import android.os.Build
+          import android.os.Handler
           import android.os.IBinder
+          import android.os.Looper
+          import android.view.View
           import android.view.WindowManager
 
           class SnowService : Service() {
@@ -224,6 +338,20 @@ jobs:
               }
 
               private var view: SnowView? = null
+              private val h = Handler(Looper.getMainLooper())
+              private var polling = false
+              private val loop = object : Runnable {
+                  override fun run() {
+                      Weather.refresh(this@SnowService) { h.post { applyVisibility() } }
+                      applyVisibility()
+                      h.postDelayed(this, 30_000)
+                  }
+              }
+
+              private fun applyVisibility() {
+                  val auto = Weather.prefs(this).getBoolean("auto", false)
+                  view?.visibility = if (!auto || Weather.snowing == true) View.VISIBLE else View.GONE
+              }
 
               override fun onCreate() {
                   super.onCreate()
@@ -270,11 +398,16 @@ jobs:
                       getSystemService(Context.WINDOW_SERVICE).let { (it as WindowManager).addView(v, lp) }
                       view = v
                   }
+                  if (!polling) {
+                      polling = true
+                      h.post(loop)
+                  }
                   running = true
                   return START_NOT_STICKY
               }
 
               override fun onDestroy() {
+                  h.removeCallbacks(loop)
                   view?.let { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(it) }
                   view = null
                   running = false
@@ -331,149 +464,4 @@ jobs:
                       f.y += f.v * dt
                       f.x += sin(f.ph * 1.3f) * 40f * dt
                       if (f.y > height + 10) {
-                          flakes[i] = make(width, height, true)
-                          continue
-                      }
-                      paint.alpha = (90 + f.z * 165).toInt()
-                      canvas.drawCircle(f.x, f.y, f.r, paint)
-                  }
-                  postInvalidateOnAnimation()
-              }
-          }
-          EOF
-          cat > app/src/main/java/com/example/snow/SnowWallpaper.kt <<'EOF'
-          package com.example.snow
-
-          import android.graphics.Bitmap
-          import android.graphics.BitmapFactory
-          import android.graphics.Canvas
-          import android.graphics.Color
-          import android.graphics.LinearGradient
-          import android.graphics.Matrix
-          import android.graphics.Paint
-          import android.graphics.Shader
-          import android.os.Handler
-          import android.os.Looper
-          import android.service.wallpaper.WallpaperService
-          import android.view.SurfaceHolder
-          import java.util.Random
-          import kotlin.math.sin
-
-          class SnowWallpaper : WallpaperService() {
-
-              override fun onCreateEngine(): Engine = SnowEngine()
-
-              inner class SnowEngine : Engine() {
-
-                  private inner class Flake(var x: Float, var y: Float, val r: Float, val v: Float, var ph: Float, val z: Float)
-
-                  private val handler = Handler(Looper.getMainLooper())
-                  private val rnd = Random()
-                  private val flakes = ArrayList<Flake>()
-                  private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-                  private val bg = Paint()
-                  private var w = 0
-                  private var h = 0
-                  private var last = 0L
-                  private var visible = false
-                  private var bgBmp: Bitmap? = null
-
-                  private val tick = object : Runnable {
-                      override fun run() {
-                          drawFrame()
-                          if (visible) handler.postDelayed(this, 20)
-                      }
-                  }
-
-                  private fun make(top: Boolean): Flake {
-                      val z = rnd.nextFloat()
-                      return Flake(
-                          rnd.nextFloat() * w,
-                          if (top) -10f else rnd.nextFloat() * h,
-                          2f + z * 7f,
-                          50f + z * 180f,
-                          rnd.nextFloat() * 6.28f,
-                          z
-                      )
-                  }
-
-                  override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                      super.onSurfaceChanged(holder, format, width, height)
-                      w = width
-                      h = height
-                      bg.shader = LinearGradient(
-                          0f, 0f, 0f, h.toFloat(),
-                          intArrayOf(Color.parseColor("#050a1c"), Color.parseColor("#12254d"), Color.parseColor("#1d3a6b")),
-                          floatArrayOf(0f, 0.7f, 1f),
-                          Shader.TileMode.CLAMP
-                      )
-                      bgBmp?.recycle()
-                      bgBmp = null
-                      try {
-                          val src = BitmapFactory.decodeResource(resources, R.drawable.bg)
-                          if (src != null) {
-                              val scale = maxOf(w.toFloat() / src.width, h.toFloat() / src.height)
-                              val m = Matrix()
-                              m.postScale(scale, scale)
-                              m.postTranslate((w - src.width * scale) / 2f, (h - src.height * scale) / 2f)
-                              val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                              Canvas(out).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
-                              src.recycle()
-                              bgBmp = out
-                          }
-                      } catch (e: Exception) {
-                      }
-                      flakes.clear()
-                      repeat(120) { flakes.add(make(false)) }
-                  }
-
-                  override fun onVisibilityChanged(v: Boolean) {
-                      visible = v
-                      handler.removeCallbacks(tick)
-                      if (v) {
-                          last = 0L
-                          handler.post(tick)
-                      }
-                  }
-
-                  override fun onSurfaceDestroyed(holder: SurfaceHolder) {
-                      visible = false
-                      handler.removeCallbacks(tick)
-                      super.onSurfaceDestroyed(holder)
-                  }
-
-                  private fun drawFrame() {
-                      val holder = surfaceHolder
-                      val c = try { holder.lockCanvas() } catch (e: Exception) { null } ?: return
-                      try {
-                          val now = System.nanoTime()
-                          val dt = if (last == 0L) 0.02f else ((now - last) / 1e9f).coerceAtMost(0.05f)
-                          last = now
-                          val bmp = bgBmp
-                          if (bmp != null) c.drawBitmap(bmp, 0f, 0f, null)
-                          else c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bg)
-                          for (i in flakes.indices) {
-                              val f = flakes[i]
-                              f.ph += dt
-                              f.y += f.v * dt
-                              f.x += sin(f.ph * 1.3f) * 40f * dt
-                              if (f.y > h + 10) {
-                                  flakes[i] = make(true)
-                                  continue
-                              }
-                              paint.alpha = (90 + f.z * 165).toInt()
-                              c.drawCircle(f.x, f.y, f.r, paint)
-                          }
-                      } finally {
-                          holder.unlockCanvasAndPost(c)
-                      }
-                  }
-              }
-          }
-          EOF
-      - name: Build
-        run: gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snow-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+                     
